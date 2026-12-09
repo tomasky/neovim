@@ -1206,6 +1206,11 @@ vim.go.cia = vim.go.completeitemalign
 --- 	    scores when "fuzzy" is enabled.  Candidates will appear
 --- 	    in their original order.
 ---
+---    pathopt  Additionally consult the 'path' option during filename
+--- 	    completion.  Depending on the patterns in 'path', setting
+--- 	    this option may result in performance degradation due to
+--- 	    path expansions `i_CTRL-X_CTRL-F`
+---
 ---    popup    Show extra information about the currently selected
 --- 	    completion in a popup window.  Only works in combination
 --- 	    with "menu" or "menuone".  Overrides "preview".
@@ -6843,7 +6848,6 @@ vim.wo.stc = vim.wo.statuscolumn
 --- 	    when minwid is larger than the length of the item.
 --- 0	    Leading zeroes in numeric items.  Overridden by "-".
 --- minwid	    Minimum width of the item, padding as set by "-" & "0".
---- 	    Value must be 50 or less.
 --- maxwid	    Maximum width of the item.  Truncation occurs with a "<"
 --- 	    on the left for text items.  Numeric items will be
 --- 	    shifted down to maxwid-2 digits followed by ">"number
@@ -7084,7 +7088,7 @@ vim.wo.stc = vim.wo.statuscolumn
 ---
 ---
 --- @type string
-vim.o.statusline = "%<%f%( %h%w%m%r%{ v:lua.require('vim._core.util').term_exitcode() }%)%= %(%-10S %)%{ &busy > 0 ? '◐ ' : '' }%(%{ luaeval('(package.loaded[''vim.ui''] and vim.api.nvim_get_current_win() == tonumber(vim.g.actual_curwin or -1) and vim.ui.progress_status()) or '''' ')} %)%{% luaeval('(package.loaded[''vim.diagnostic''] and next(vim.diagnostic.count(0)) and vim.diagnostic.status() .. '' '') or '''' ') %}%(%k %)%{% &ruler ? &rulerformat : '' %}"
+vim.o.statusline = "%(%#(%#StatusLineRemote# @%.30(%{ v:lua.require('vim._core.util').remote_host() }%<%) %#) %)%<%f%( %h%w%m%r%{ v:lua.require('vim._core.util').term_exitcode() }%)%= %(%-10S %)%{ &busy > 0 ? '◐ ' : '' }%(%{ luaeval('(package.loaded[''vim.ui''] and vim.api.nvim_get_current_win() == tonumber(vim.g.actual_curwin or -1) and vim.ui.progress_status()) or '''' ')} %)%{% luaeval('(package.loaded[''vim.diagnostic''] and next(vim.diagnostic.count(0)) and vim.diagnostic.status() .. '' '') or '''' ') %}%(%k %)%{% &ruler ? &rulerformat : '' %}"
 vim.o.stl = vim.o.statusline
 vim.wo.statusline = vim.o.statusline
 vim.wo.stl = vim.wo.statusline
@@ -7661,17 +7665,20 @@ vim.go.titleold = vim.o.titleold
 vim.o.titlestring = ""
 vim.go.titlestring = vim.o.titlestring
 
---- This option and 'ttimeoutlen' determine the behavior when part of a
---- key code sequence has been received by the `TUI`.
+--- This option and 'ttimeoutlen' decide how the `TUI` treats a (possibly)
+--- incomplete key code sequence.
 ---
 --- For example if <Esc> (the \x1b byte) is received and 'ttimeout' is
---- set, Nvim waits 'ttimeoutlen' milliseconds for the terminal to
+--- enabled, Nvim waits 'ttimeoutlen' milliseconds for the terminal to
 --- complete a key code sequence. If no input arrives before the timeout,
---- a single <Esc> is assumed. Many TUI cursor key codes start with <Esc>.
+--- a single <Esc> is assumed.
 ---
---- On very slow systems this may fail, causing cursor keys not to work
---- sometimes.  If you discover this problem you can ":set ttimeoutlen=9999".
---- Nvim will wait for the next character to arrive after an <Esc>.
+--- On very slow systems this may fail, so e.g. cursor keys may not work
+--- consistently (they often start with <Esc>). If you discover this
+--- problem you can try ":set ttimeoutlen=9999", then Nvim will wait for
+--- the next character to arrive after an <Esc>.
+---
+--- If 'ttimeout' is disabled, Nvim does not wait (same as 'ttimeoutlen'=0).
 ---
 --- @type boolean
 vim.o.ttimeout = true
@@ -8191,14 +8198,15 @@ vim.go.wmnu = vim.go.wildmenu
 --- 		line.  If both "noinsert" and "noselect" are present,
 --- 		"noselect" takes precedence.
 --- If only one match exists, it is completed fully, unless "noselect" or
---- "noinsert" is specified.
+--- "noinsert" is specified without "longest".
 ---
 --- Some useful combinations of colon-separated values:
 ---
 --- Value			Meaning ~
 --- "longest:full"		Start with the longest common string and show
 --- 			'wildmenu' (if enabled).  Does not cycle
---- 			through full matches.
+--- 			through full matches, "longest:noselect"
+--- 			and "longest:noinsert" work the same.
 --- "list:full"		List all matches and complete first match.
 --- "list:longest"		List all matches and complete till the longest
 --- 			common prefix.

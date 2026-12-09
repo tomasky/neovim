@@ -984,6 +984,7 @@ end
 ---@param parent_ranges Range6[]?
 ---@param result table<string,Range6[][]>
 local function add_injection(t, pattern, lang, combined, ranges, parent_ranges, result)
+  ranges = clip_regions(ranges, parent_ranges)
   if #ranges == 0 then
     -- Make sure not to add an empty range set as this is interpreted to mean the whole buffer.
     return
@@ -994,7 +995,7 @@ local function add_injection(t, pattern, lang, combined, ranges, parent_ranges, 
   end
 
   if not combined then
-    table.insert(result[lang], clip_regions(ranges, parent_ranges))
+    table.insert(result[lang], ranges)
     return
   end
 
@@ -1010,7 +1011,7 @@ local function add_injection(t, pattern, lang, combined, ranges, parent_ranges, 
     table.insert(result[lang], regions)
   end
 
-  for _, range in ipairs(clip_regions(ranges, parent_ranges)) do
+  for _, range in ipairs(ranges) do
     table.insert(t[lang][pattern], range)
   end
 end
@@ -1372,11 +1373,8 @@ end
 ---              Takes one argument, the number of the buffer.
 --- @param recursive? boolean Apply callbacks recursively for all children. Any new children will
 ---                           also inherit the callbacks.
+--- @return fun() # Unregisters the callbacks (from all children, if `recursive`).
 function LanguageTree:register_cbs(cbs, recursive)
-  if not cbs then
-    return
-  end
-
   local callbacks = recursive and self._callbacks_rec or self._callbacks
 
   for name, cbname in pairs(TSCallbackNames) do
@@ -1388,6 +1386,30 @@ function LanguageTree:register_cbs(cbs, recursive)
   if recursive then
     for _, child in pairs(self._children) do
       child:register_cbs(cbs, true)
+    end
+  end
+
+  return function()
+    self:_unregister_cbs(cbs, recursive)
+  end
+end
+
+---@param cbs table<TSCallbackNameOn,function>
+---@param recursive? boolean
+function LanguageTree:_unregister_cbs(cbs, recursive)
+  local callbacks = recursive and self._callbacks_rec or self._callbacks
+  for name, cbname in pairs(TSCallbackNames) do
+    if cbs[name] then
+      -- New list: `_do_callback()` may be iterating the old one.
+      callbacks[cbname] = vim.tbl_filter(function(cb)
+        return cb ~= cbs[name]
+      end, callbacks[cbname])
+    end
+  end
+
+  if recursive then
+    for _, child in pairs(self._children) do
+      child:_unregister_cbs(cbs, true)
     end
   end
 end

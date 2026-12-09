@@ -1,5 +1,6 @@
 ^build_argv_from_[a-zA-Z0-9_]\+(
 ^change_compatible(
+^clear_chartabsize_arg(
 ^check_restricted(
 ^compatible_set(void)
 ^did_set_compatible(
@@ -16,6 +17,7 @@
 ^did_set_swapsync(
 ^did_set_toolbar[a-zA-Z0-9_]\+(
 ^did_set_ttymouse(
+^did_set_wl[a-z]\+(
 ^do_fixdel(
 ^dynamic_feature(
 ^ex_behave(
@@ -44,10 +46,12 @@
 ^f_test_settime(
 ^f_test_srand_seed(
 ^f_test_void(
+^handle_tabmenu(
 ^init_longVersion(
 ^l\?alloc(size_t
 ^l\?alloc[a-zA-Z0-9_]\+(size_t
 ^mch_create_pty_channel(
+^mch_fopen(
 ^mch_job_[a-z]\+(
 ^mch_libcall(
 ^mch_[_a-z]\+_job(job_T

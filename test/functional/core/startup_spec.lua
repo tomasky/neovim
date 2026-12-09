@@ -384,6 +384,22 @@ describe('startup', function()
         script
       )
     end)
+
+    it('can use the internal screen', function()
+      assert_l_out(
+        'å\n',
+        nil,
+        nil,
+        '-',
+        [[
+          vim.o.lines = 45
+          vim.cmd('resize 99')
+          vim.cmd('normal iå')
+          vim.cmd('redraw')
+          print(vim.fn.screenstring(1,1))
+        ]]
+      )
+    end)
   end)
 
   it('--cmd/-c/+ do not truncate long Lua print() message with --headless', function()
@@ -1575,6 +1591,9 @@ describe('user config init', function()
           '---',
           string.rep(' ', 50 - #'---')
         ))
+        -- Exit to ensure the child's ShaDa write is done before after_each() removes Xstate.
+        feed(':qall!<CR>')
+        screen:expect({ any = pesc('[Process exited 0]') })
 
         clear { args_rm = { '-u' }, env = xstateenv }
         if string.find(exrc_path, '%.lua$') then
@@ -1602,13 +1621,11 @@ describe('user config init', function()
         },
       })
       -- current directory exrc is found first
-      screen:expect({ any = '.nvim.lua' })
-      screen:expect({ any = pesc('[i]gnore, (v)iew, (d)eny:'), unchanged = true })
+      screen:expect({ any = { pesc('/.nvim.lua'), pesc('[i]gnore, (v)iew, (d)eny:') } })
       feed('iv')
 
       -- after that the exrc in the parent directory
-      screen:expect({ any = '.exrc', unchanged = true })
-      screen:expect({ any = pesc('[i]gnore, (v)iew, (d)eny:'), unchanged = true })
+      screen:expect({ any = { pesc('/.exrc'), pesc('[i]gnore, (v)iew, (d)eny:') } })
       feed('v')
 
       -- trust .exrc

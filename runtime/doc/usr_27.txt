@@ -4,7 +4,8 @@
 		     VIM USER MANUAL	by Bram Moolenaar
 
 
-			 Search commands and patterns
+==============================================================================
+Search commands and patterns
 
 
 In chapter 3 a few simple search patterns were mentioned |03.9|.  Vim can do
@@ -86,7 +87,7 @@ matter if 'ignorecase' or 'smartcase' was changed.
 
 	Note:
 	If your search takes much longer than you expected, you can interrupt
-	it with CTRL-C on Unix and CTRL-Break on MS-Windows.
+	it with CTRL-C.
 
 ==============================================================================
 *27.2*	Wrapping around the file end

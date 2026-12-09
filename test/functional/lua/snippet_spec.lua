@@ -297,6 +297,16 @@ describe('vim.snippet', function()
     poke_eventloop()
     eq(false, exec_lua('return vim.snippet.active()'))
     eq(0, #api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
+
+    -- Esc also cancels the parent session after a nested snippet finishes.
+    feed('dal')
+    test_expand_success({ 'outer $1' }, { 'outer ' })
+    test_expand_success({ 'inner$0' }, { 'outer inner' })
+    eq(true, exec_lua('return vim.snippet.active()'))
+    feed('<Esc>')
+    poke_eventloop()
+    eq(false, exec_lua('return vim.snippet.active()'))
+    eq(0, #api.nvim_buf_get_extmarks(0, ns, 0, -1, {}))
   end)
 
   it('stop session when jumping to $0', function()
@@ -428,11 +438,14 @@ describe('vim.snippet', function()
     )
   end)
 
-  it('correct visual selection with multi-byte text', function()
-    test_expand_success({ 'function(${1:var})' }, { '口口function(var)' }, nil, '口口')
-    feed('foo')
-    eq({ '口口function(foo)' }, buf_lines(0))
-  end)
+  for _, selection in ipairs({ 'inclusive', 'exclusive' }) do
+    it('correct visual selection with multi-byte text and selection=' .. selection, function()
+      exec_lua('vim.o.selection = ...', selection)
+      test_expand_success({ 'function(${1:var口})' }, { '口口function(var口)' }, nil, '口口')
+      feed('foo')
+      eq({ '口口function(foo)' }, buf_lines(0))
+    end)
+  end
 
   it('supports multiple snippet sessions', function()
     test_expand_success({ 'func $1($3) {', '  $2', '}' }, { 'func () {', '  ', '}' })

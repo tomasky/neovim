@@ -391,6 +391,9 @@ describe('vim.fs', function()
       mkdir(root)
       -- realpath() so a symlinked tmpdir (macOS /tmp -> /private/tmp) doesn't consume a hop.
       root = vim.fs.normalize(assert(vim.uv.fs_realpath(root)))
+      finally(function()
+        rmdir(root)
+      end)
       mkdir(root .. '/real')
       t.write_file(root .. '/real/target', '')
       -- Directory symlink: follow=true descends into it, follow=false does not.
@@ -421,6 +424,16 @@ describe('vim.fs', function()
       end
       eq({ root .. '/other/target' }, find_up(true))
       eq({}, find_up(false))
+
+      local opts = { path = root .. '/other', upward = true, stop = root, type = 'link' }
+      eq({ root .. '/other/target' }, vim.fs.find('target', opts))
+      opts.type = 'file'
+      eq({}, vim.fs.find('target', opts))
+      opts.follow = true
+      eq({ root .. '/other/target' }, vim.fs.find({ 'target' }, opts))
+      assert(vim.uv.fs_symlink(root .. '/missing', root .. '/other/broken'))
+      opts.type = 'link'
+      eq({ root .. '/other/broken' }, vim.fs.find('broken', opts))
     end)
 
     it('follow=true handles symlink loop', function()
@@ -619,6 +632,18 @@ describe('vim.fs', function()
 
     it('works with a filename argument', function()
       eq(test_source_path, exec_lua([[return vim.fs.root(..., 'CMakePresets.json')]], nvim_prog))
+      eq_paths(
+        test_source_path,
+        exec_lua([[return vim.fs.root(vim.uri.from_fname(...), 'CMakePresets.json')]], nvim_prog)
+      )
+      -- Scheme is case-insensitive.
+      eq_paths(
+        test_source_path,
+        exec_lua(
+          [[return vim.fs.root(vim.uri.from_fname(...):gsub('^file:', 'FILE:'), 'CMakePresets.json')]],
+          nvim_prog
+        )
+      )
     end)
 
     it('works with a relative path', function()
@@ -642,11 +667,11 @@ describe('vim.fs', function()
       eq_paths(test_source_path, exec_lua([[return vim.fs.root(0, 'CMakePresets.json')]]))
     end)
 
-    it('returns CWD (absolute path) if no match is found', function()
+    it('returns CWD (absolute path) for a URL', function()
       assert(n.fn.isabsolutepath(test_source_path) == 1)
       eq_paths(
         test_source_path,
-        exec_lua([[return vim.fs.root('file://bogus', 'CMakePresets.json')]])
+        exec_lua([[return vim.fs.root('foo://bogus', 'CMakePresets.json')]])
       )
     end)
   end)
@@ -930,6 +955,13 @@ describe('vim.fs', function()
         eq('/foo/../.', vim.fs.abspath('/foo/../.'))
         eq('/foo/bar', vim.fs.abspath('/foo/bar'))
       end
+      eq('fugitive:///repo/.git//0/a', vim.fs.abspath('fugitive:///repo/.git//0/a'))
+      eq('deno:/https/deno.land/a', vim.fs.abspath('deno:/https/deno.land/a'))
+      -- Drive letter, not a URL scheme.
+      eq(
+        { false, false },
+        { vim._core.path_is_url([[C:\foo\bar]]), vim._core.path_is_url('C:/foo') }
+      )
     end)
 
     it('with `cwd`', function()

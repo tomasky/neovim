@@ -2601,14 +2601,16 @@ bool check_need_cap(win_T *wp, linenr_T lnum, colnr_T col)
       if (*skipwhite(line) == NUL) {
         need_cap = true;
       } else {
+        colnr_T len = ml_get_buf_len(wp->w_buffer, lnum - 1);
         // Append a space in place of the line break.
         line_copy = concat_str(line, " ");
         line = line_copy;
-        endcol = (colnr_T)strlen(line);
+        endcol = len + 1;
       }
     }
   } else {
-    endcol = col;
+    colnr_T len = ml_get_buf_len(wp->w_buffer, lnum);
+    endcol = MIN(col, len);
   }
 
   if (endcol > 0) {
@@ -3346,7 +3348,7 @@ void spell_dump_compl(char *pat, int ic, Direction *dir, int dumpflags_arg)
         if (curi[depth] > byts[arridx[depth]]) {
           // Done all bytes at this node, go up one level.
           depth--;
-          line_breakcheck();
+          fast_breakcheck();
           ins_compl_check_keys(50, false);
         } else {
           // Do one more byte at this node.
@@ -3532,7 +3534,7 @@ static linenr_T dump_prefixes(slang_T *slang, char *word, char *pat, Direction *
       if (curi[depth] > len) {
         // Done all bytes at this node, go up one level.
         depth--;
-        line_breakcheck();
+        fast_breakcheck();
       } else {
         // Do one more byte at this node.
         n += curi[depth];

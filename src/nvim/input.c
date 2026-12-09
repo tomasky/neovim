@@ -64,8 +64,6 @@
 #include "nvim/eval/typval.h"
 #include "nvim/eval/typval_defs.h"
 #include "nvim/eval/vars.h"
-#include "nvim/event/loop.h"
-#include "nvim/event/multiqueue.h"
 #include "nvim/ex_cmds.h"
 #include "nvim/ex_docmd.h"
 #include "nvim/ex_getln.h"
@@ -81,7 +79,6 @@
 #include "nvim/keycodes.h"
 #include "nvim/lua/executor.h"
 #include "nvim/macros_defs.h"
-#include "nvim/main.h"
 #include "nvim/mapping.h"
 #include "nvim/mapping_defs.h"
 #include "nvim/mbyte.h"
@@ -1332,7 +1329,7 @@ void may_sync_undo(void)
 {
   if ((!(State & (MODE_INSERT | MODE_CMDLINE)) || Ins.moved != kInsNone)
       && curscript < 0) {
-    u_sync(false);
+    u_sync(curbuf, false);
   }
 }
 
@@ -1931,7 +1928,7 @@ bool char_avail(void)
 
 static int no_reduce_keys = 0;  ///< Do not apply modifiers to the key.
 
-/// "getchar()" and "getcharstr()" functions
+/// Implements getchar() and getcharstr(). Processes events while blocking (state_wait_key()).
 static void getchar_common(typval_T *argvars, typval_T *rettv, bool allow_number)
   FUNC_ATTR_NONNULL_ALL
 {
@@ -1992,15 +1989,8 @@ static void getchar_common(typval_T *argvars, typval_T *rettv, bool allow_number
     if (argvars[0].v_type == VAR_UNKNOWN
         || (argvars[0].v_type == VAR_NUMBER && argvars[0].vval.v_number == -1)) {
       // getchar(): blocking wait.
-      // TODO(bfredl): deduplicate shared logic with state_enter ?
-      if (!char_avail()) {
-        // Flush screen updates before blocking.
-        ui_flush();
-        input_get(NULL, 0, -1, typebuf.tb_change_cnt, main_loop.events);
-        if (!input_available() && !multiqueue_empty(main_loop.events)) {
-          state_handle_k_event();
-          continue;
-        }
+      if (!state_wait_key()) {
+        continue;
       }
       n = safe_vgetc();
     } else if (tv_get_bool_chk(&argvars[0], &error)) {
@@ -2418,9 +2408,9 @@ static int handle_mapping(int *keylenp, const bool *timedout, int *mapdepth, boo
 
         // Check an entry whether it matches.
         // - Full match: mlen == keylen
-        // - Partly match: mlen == typebuf.tb_len
+        // - Partly match: tb_mlen == typebuf.tb_len
         keylen = mp->m_keylen;
-        if (mlen == keylen || (mlen == typebuf.tb_len && typebuf.tb_len < keylen)) {
+        if (mlen == keylen || (tb_mlen == typebuf.tb_len && mlen < keylen)) {
           int n;
 
           // If only script-local mappings are allowed, check if the
@@ -2434,7 +2424,7 @@ static int handle_mapping(int *keylenp, const bool *timedout, int *mapdepth, boo
           }
 
           // If one of the typed keys cannot be remapped, skip the entry.
-          for (n = mlen; --n >= 0;) {
+          for (n = tb_mlen; --n >= 0;) {
             if (*s++ & (RM_NONE|RM_ABBR)) {
               break;
             }
@@ -2443,7 +2433,7 @@ static int handle_mapping(int *keylenp, const bool *timedout, int *mapdepth, boo
             continue;
           }
 
-          if (keylen > typebuf.tb_len) {
+          if (mlen < keylen) {
             if (!*timedout && !(mp_match != NULL && mp_match->m_nowait)) {
               // break at a partly match
               keylen = KEYLEN_PART_MAP;
@@ -2772,18 +2762,12 @@ static int vgetorpeek(bool advance)
       // try re-mapping.
       while (true) {
         check_end_reg_executing(advance);
-        // os_breakcheck() is slow, don't use it too often when
-        // inside a mapping.  But call it each time for typed
-        // characters.
+        // Executing a mapping or register is work: check for CTRL-C, but not too often.
+        // Else check for typed characters.
         if (typebuf.tb_maplen) {
           line_breakcheck();
         } else {
-          // os_breakcheck() can call input_enqueue()
-          if ((mapped_ctrl_c | curbuf->b_mapped_ctrl_c) & get_real_state()) {
-            ctrl_c_interrupts = false;
-          }
-          os_breakcheck();  // check for CTRL-C
-          ctrl_c_interrupts = true;
+          os_char_avail();
         }
         int keylen = 0;
         if (got_int) {
@@ -3295,10 +3279,8 @@ int get_keystroke(MultiQueue *events)
   int buflen = 150;
   int len = 0;
   int n;
-  int save_mapped_ctrl_c = mapped_ctrl_c;
 
   mod_mask = 0;
-  mapped_ctrl_c = 0;        // mappings are not used here
   while (true) {
     // flush output before waiting
     ui_flush();
@@ -3329,6 +3311,10 @@ int get_keystroke(MultiQueue *events)
       len = n;
     }
     if (len == 0) {  // nothing typed yet
+      if (got_int) {  // Interrupted while waiting.
+        n = Ctrl_C;
+        break;
+      }
       continue;
     }
 
@@ -3360,7 +3346,6 @@ int get_keystroke(MultiQueue *events)
   }
   xfree(buf);
 
-  mapped_ctrl_c = save_mapped_ctrl_c;
   return merge_modifiers(n, &mod_mask);
 }
 

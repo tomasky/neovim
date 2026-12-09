@@ -43,6 +43,7 @@
 #include "nvim/memline.h"
 #include "nvim/memory.h"
 #include "nvim/message.h"
+#include "nvim/path.h"
 #include "nvim/pos_defs.h"
 #include "nvim/regexp.h"
 #include "nvim/regexp_defs.h"
@@ -77,6 +78,9 @@ static int regex_match_str(lua_State *lstate)
 
   if (!*prog) {
     return luaL_error(lstate, "regex: internal error");
+  }
+  if (got_int) {
+    return luaL_error(lstate, "interrupted");
   }
 
   return nret;
@@ -138,6 +142,9 @@ static int regex_match_line(lua_State *lstate)
 
   if (!*prog) {
     return luaL_error(lstate, "regex: internal error");
+  }
+  if (got_int) {
+    return luaL_error(lstate, "interrupted");
   }
 
   return nret;
@@ -304,8 +311,7 @@ int nlua_regex(lua_State *lstate)
   regprog_T *prog = NULL;
 
   TRY_WRAP(&err, {
-    // RE_NOBREAK: so vim.regex() works in api-fast context. #18111
-    prog = vim_regcomp(text, RE_AUTO | RE_MAGIC | RE_STRICT | RE_NOBREAK);
+    prog = vim_regcomp(text, RE_AUTO | RE_MAGIC | RE_STRICT);
   });
 
   if (ERROR_SET(&err)) {
@@ -463,6 +469,13 @@ int nlua_getvar(lua_State *lstate)
     return 0;  // nil
   }
   nlua_push_typval(lstate, &di->di_tv, 0);
+  return 1;
+}
+
+/// Checks if a path is a URL. See path_with_url().
+static int nlua_path_is_url(lua_State *const lstate) FUNC_ATTR_NONNULL_ALL
+{
+  lua_pushboolean(lstate, path_with_url(luaL_checkstring(lstate, 1)));
   return 1;
 }
 
@@ -843,6 +856,12 @@ void nlua_state_add_stdlib(lua_State *const lstate, bool is_thread)
   // vim.json
   lua_cjson_new(lstate);
   lua_setfield(lstate, -2, "json");
+
+  // vim._core.path_is_url
+  lua_getfield(lstate, -1, "_core");
+  lua_pushcfunction(lstate, &nlua_path_is_url);
+  lua_setfield(lstate, -2, "path_is_url");
+  lua_pop(lstate, 1);
 
 #ifdef NVIM_VENDOR_BIT
   // if building with puc lua, use internal fallback for require'bit'

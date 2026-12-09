@@ -268,6 +268,42 @@ describe('API', function()
           { output = true }
         )
       )
+
+      -- nvim_exec2 script items have no name; :scriptnames/expand('<script>') shouldn't crash.
+      local anon_sid = api
+        .nvim_exec2(
+          [[
+          let s:x = 1
+          echo expand('<SID>')
+        ]],
+          { output = true }
+        ).output
+        :match('<SNR>(%d+)_')
+      eq('Vim(scriptnames):E474: Invalid argument', pcall_err(command, anon_sid .. 'scriptnames'))
+
+      matches(
+        'E1274:',
+        pcall_err(
+          api.nvim_exec2,
+          [[
+          func s:Foo()
+            verbose call expand('<script>')
+          endfunc
+          call s:Foo()
+        ]]
+        )
+      )
+      matches(
+        'E1274:',
+        pcall_err(
+          api.nvim_exec2,
+          [[
+          let s:a = 1
+          autocmd User foo verbose call expand('<script>')
+          doautocmd User foo
+        ]]
+        )
+      )
     end)
 
     it('non-ASCII input', function()
@@ -506,7 +542,7 @@ describe('API', function()
       api.nvim_input([[:echo "hi\nhi2"<CR>]])
 
       -- Verify hit-enter prompt.
-      eq({ mode = 'r', blocking = true }, api.nvim_get_mode())
+      eq({ mode = 'r', blocking = false }, api.nvim_get_mode())
       api.nvim_input([[<C-c>]])
 
       -- Verify NO hit-enter prompt.
@@ -1561,10 +1597,17 @@ describe('API', function()
   describe('nvim_put', function()
     it('validation', function()
       eq(
-        "Invalid 'line': expected String, got Integer",
+        "Invalid 'lines' item: expected String, got Integer",
         pcall_err(request, 'nvim_put', { 42 }, 'l', false, false)
       )
+      eq(
+        "Invalid 'lines': expected String or Array, got Integer",
+        pcall_err(request, 'nvim_put', 42, 'l', false, false)
+      )
       eq("Invalid 'type': 'x'", pcall_err(request, 'nvim_put', { 'foo' }, 'x', false, false))
+      -- BACKCOMPAT: NL in an item is not rejected, it becomes NUL. |NL-used-for-Nul|
+      request('nvim_put', { 'a\nb' }, 'c', false, false)
+      eq({ 'a\0b' }, api.nvim_buf_get_lines(0, 0, -1, true))
     end)
     it("fails if 'nomodifiable'", function()
       command('set nomodifiable')
@@ -1674,6 +1717,28 @@ describe('API', function()
         line 2
         line 3]])
       eq({ 0, 3, 6, 0 }, fn.getpos('.'))
+      command('%delete _')
+      -- String: linewise (final NL)
+      api.nvim_put('line 1\nline 2\n', '', true, true)
+      expect([[
+
+        line 1
+        line 2]])
+      eq({ 0, 3, 1, 0 }, fn.getpos('.'))
+      command('%delete _')
+      -- String: charwise (no final NL), may contain NUL
+      api.nvim_put('line\0 1\nline 2', '', true, true)
+      eq({ 'line\0 1', 'line 2' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      eq({ 0, 2, 6, 0 }, fn.getpos('.'))
+      api.nvim_put('', '', true, true) -- No-op.
+      eq({ 'line\0 1', 'line 2' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      command('%delete _')
+      -- String, linewise/blockwise: a final NL ends the last line, like setreg().
+      api.nvim_put('a\nb\n', 'l', true, false)
+      eq({ '', 'a', 'b' }, api.nvim_buf_get_lines(0, 0, -1, true))
+      api.nvim_win_set_cursor(0, { 2, 0 })
+      api.nvim_put('x\ny\n', 'b', false, false)
+      eq({ '', 'xa', 'yb' }, api.nvim_buf_get_lines(0, 0, -1, true))
     end)
 
     it('allows block width', function()
@@ -1725,6 +1790,20 @@ describe('API', function()
 
     it('cannot handle NULs', function()
       eq(0, api.nvim_strwidth('\0abc'))
+    end)
+
+    it('handles unprintable ASCII chars', function()
+      eq(2, api.nvim_strwidth('\1'))
+      eq(2, api.nvim_strwidth('\t'))
+      eq(2, api.nvim_strwidth('\n')) -- escaped, not causing a reset
+      eq(2, api.nvim_strwidth('\r'))
+      eq(2, api.nvim_strwidth('\127'))
+    end)
+
+    it('handles invalid bytes', function()
+      eq(4, api.nvim_strwidth('\255'))
+      eq(4, api.nvim_strwidth('\194'))
+      eq(4, api.nvim_strwidth('\128'))
     end)
 
     it('can handle emoji with variant selectors and ZWJ', function()
@@ -3164,7 +3243,7 @@ describe('API', function()
       eq({ mode = 'n', blocking = false }, api.nvim_get_mode())
     end)
 
-    it('during hit-enter prompt returns blocking=true', function()
+    it('during hit-enter prompt returns blocking=false', function()
       api.nvim_ui_attach(80, 20, {})
       eq({ mode = 'n', blocking = false }, api.nvim_get_mode())
       command("echom 'msg1'")
@@ -3174,7 +3253,10 @@ describe('API', function()
       command("echom 'msg5'")
       eq({ mode = 'n', blocking = false }, api.nvim_get_mode())
       api.nvim_input(':messages<CR>')
-      eq({ mode = 'r', blocking = true }, api.nvim_get_mode())
+      -- Events are processed during the prompt, RPC calls are *not* blocked.
+      eq({ mode = 'r', blocking = false }, api.nvim_get_mode())
+      eq(2, api.nvim_eval('1+1'))
+      eq({ mode = 'r', blocking = false }, api.nvim_get_mode())
     end)
 
     it('during getchar() returns blocking=false', function()
@@ -3212,7 +3294,7 @@ describe('API', function()
         },
         NIL,
       }, api.nvim_call_atomic(req))
-      eq({ mode = 'r', blocking = true }, api.nvim_get_mode())
+      eq({ mode = 'r', blocking = false }, api.nvim_get_mode())
     end)
     it('during insert-mode map-pending, returns blocking=true #6166', function()
       command('inoremap xx foo')
@@ -4624,6 +4706,28 @@ describe('API', function()
       }, api.nvim_eval_statusline('%%StatusLineString%#WarningMsg#WithHighlights', {}))
     end)
 
+    it('api-fast, uv_run(): no crash with %{vimscript}', function()
+      exec([[
+        function! F_breakcheck()
+          return 'x'
+        endfunction
+        function! F_sleep()
+          sleep 1m
+          return 'y'
+        endfunction
+        function! F_getchar()
+          return getchar(0)
+        endfunction
+      ]])
+      uv.sleep(30) -- Ensure that line_breakcheck() polls.
+      eq(
+        { str = ('x'):rep(64), width = 64 },
+        api.nvim_eval_statusline(('%{F_breakcheck()}'):rep(64), {})
+      )
+      eq({ str = 'y', width = 1 }, api.nvim_eval_statusline('%{F_sleep()}', {}))
+      eq({ str = '0', width = 1 }, api.nvim_eval_statusline('%{F_getchar()}', {}))
+    end)
+
     it('rejects invalid format characters', function()
       eq('E539: Illegal character <^>', pcall_err(api.nvim_eval_statusline, '%^', {}))
       eq('E539: Illegal character <}>', pcall_err(api.nvim_eval_statusline, '%{%}', {}))
@@ -4676,8 +4780,6 @@ describe('API', function()
       ['~'] = 'supports ASCII fillchar',
       ['━'] = 'supports single-width multibyte fillchar',
       ['c̳'] = 'supports single-width fillchar with composing',
-      ['哦'] = 'treats double-width fillchar as single-width',
-      ['\031'] = 'treats control character fillchar as single-width',
     }) do
       it(desc, function()
         eq(
@@ -4692,23 +4794,33 @@ describe('API', function()
           { str = 'a' .. fc:rep(3) .. 'b', width = 5 },
           api.nvim_eval_statusline('a%=b', { fillchar = fc, use_tabline = true, maxwidth = 5 })
         )
-        eq(
-          { str = 'a' .. fc:rep(3) .. 'b', width = 5 },
-          api.nvim_eval_statusline('a%=b', { fillchar = fc, use_statuscol_lnum = 1, maxwidth = 5 })
-        )
       end)
     end
 
+    it('rejects control-character fillchar', function()
+      eq(
+        "Invalid 'fillchar': expected one single-width character",
+        pcall_err(api.nvim_eval_statusline, '', { fillchar = '\031' })
+      )
+    end)
+
+    it('rejects double-width fillchar', function()
+      eq(
+        "Invalid 'fillchar': expected one single-width character",
+        pcall_err(api.nvim_eval_statusline, '', { fillchar = '哦' })
+      )
+    end)
+
     it('rejects multiple-character fillchar', function()
       eq(
-        "Invalid 'fillchar': expected single character",
+        "Invalid 'fillchar': expected one single-width character",
         pcall_err(api.nvim_eval_statusline, '', { fillchar = 'aa' })
       )
     end)
 
     it('rejects empty string fillchar', function()
       eq(
-        "Invalid 'fillchar': expected single character",
+        "Invalid 'fillchar': expected one single-width character",
         pcall_err(api.nvim_eval_statusline, '', { fillchar = '' })
       )
     end)

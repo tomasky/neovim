@@ -2260,8 +2260,7 @@ static const char *did_set_cmdheight(optset_T *args)
   // Only compute the new window layout when startup has been
   // completed. Otherwise the frame sizes may be wrong.
   if ((p_ch != old_value
-       || tabline_height() + global_stl_height() + topframe->fr_height != Rows - p_ch)
-      && full_screen) {
+       || tabline_height() + global_stl_height() + topframe->fr_height != Rows - p_ch)) {
     command_height();
   }
 
@@ -2442,20 +2441,8 @@ static const char *did_set_lines_or_columns(optset_T *args)
     if (updating_screen) {
       Object oldval = INTEGER_OBJ(args->os_oldval.data.integer);
       set_option_varp(args->os_idx, args->os_varp, oldval);
-    } else if (full_screen) {
-      screen_resize((int)p_columns, (int)p_lines);
     } else {
-      // TODO(bfredl): is this branch ever needed?
-      // Postpone the resizing; check the size and cmdline position for
-      // messages.
-      Rows = (int)p_lines;
-      Columns = (int)p_columns;
-      check_screensize();
-      int new_row = (int)(Rows - MAX(p_ch, 1));
-      if (cmdline_row > new_row && Rows > p_ch) {
-        assert(p_ch >= 0 && new_row <= INT_MAX);
-        cmdline_row = new_row;
-      }
+      screen_resize((int)p_columns, (int)p_lines);
     }
     if (p_window >= Rows || !option_was_set(kOptWindow)) {
       p_window = Rows - 1;
@@ -2463,7 +2450,7 @@ static const char *did_set_lines_or_columns(optset_T *args)
   }
 
   // Adjust 'scrolljump' if needed.
-  if (p_sj >= Rows && full_screen) {
+  if (p_sj >= Rows) {
     p_sj = Rows / 2;
   }
 
@@ -2855,7 +2842,12 @@ const char *did_set_global_undolevels(OptInt value, OptInt old_value)
   // sync undo before 'undolevels' changes
   // use the old value, otherwise u_sync() may not work properly
   p_ul = old_value;
-  u_sync(true);
+  // Non-current buffer may also use the global value, so sync every such buffer. #42447
+  FOR_ALL_BUFFERS(bp) {
+    if (bp == curbuf || bp->b_p_ul == NO_LOCAL_UNDOLEVEL) {
+      u_sync(bp, true);
+    }
+  }
   p_ul = value;
   return NULL;
 }
@@ -2865,7 +2857,7 @@ const char *did_set_buflocal_undolevels(buf_T *buf, OptInt value, OptInt old_val
 {
   // use the old value, otherwise u_sync() may not work properly
   buf->b_p_ul = old_value;
-  u_sync(true);
+  u_sync(buf, true);
   buf->b_p_ul = value;
   return NULL;
 }
@@ -3060,7 +3052,7 @@ static const char *check_num_option_bounds(OptIndex opt_idx, OptInt *newval, win
 
   switch (opt_idx) {
   case kOptLines:
-    if (*newval < min_rows_for_all_tabpages() && full_screen) {
+    if (*newval < min_rows_for_all_tabpages()) {
       errmsg = opt_error(errbuf, N_("E593: Need at least %d lines"), min_rows_for_all_tabpages());
       *newval = min_rows_for_all_tabpages();
     }
@@ -3068,7 +3060,7 @@ static const char *check_num_option_bounds(OptIndex opt_idx, OptInt *newval, win
     *newval = MIN(*newval, INT_MAX);
     break;
   case kOptColumns:
-    if (*newval < MIN_COLUMNS && full_screen) {
+    if (*newval < MIN_COLUMNS) {
       errmsg = opt_error(errbuf, N_("E594: Need at least %d columns"), MIN_COLUMNS);
       *newval = MIN_COLUMNS;
     }
@@ -3079,14 +3071,13 @@ static const char *check_num_option_bounds(OptIndex opt_idx, OptInt *newval, win
     *newval = MAX(MIN(*newval, 100), 0);
     break;
   case kOptScrolljump:
-    if ((*newval < -100 || *newval >= Rows) && full_screen) {
+    if ((*newval < -100 || *newval >= Rows)) {
       errmsg = e_scroll;
       *newval = 1;
     }
     break;
   case kOptScroll:
-    if ((*newval <= 0 || (*newval > win->w_view_height && win->w_view_height > 0))
-        && full_screen) {
+    if ((*newval <= 0 || (*newval > win->w_view_height && win->w_view_height > 0))) {
       if (*newval != 0) {
         errmsg = e_scroll;
       }
@@ -3192,18 +3183,17 @@ static const char *validate_num_option(OptIndex opt_idx, OptInt *newval, win_T *
     }
     break;
   case kOptScrolloff:
-    if (value < 0 && full_screen) {
+    if (value < 0) {
       return e_positive;
     }
     break;
   case kOptScrolloffpad:
-    // if (value < 0 && full_screen) {
     if (value < 0) {
       return e_invarg;
     }
     break;
   case kOptSidescrolloff:
-    if (value < 0 && full_screen) {
+    if (value < 0) {
       return e_positive;
     }
     break;
@@ -3687,85 +3677,6 @@ static char *optval_to_cstr(Object o, bool quote)
   }
 }
 
-/// Converts an option value to its structured form.
-///
-/// @return Object allocated in `arena` (scalar values are returned unchanged).
-Object optval_to_obj(OptIndex opt_idx, Object value, Arena *arena)
-{
-  if (value.type == kObjectTypeLuaRef) {
-    // Callback option: return an independent ref so it outlives the source value.
-    return LUAREF_OBJ(api_new_luaref(value.data.luaref));
-  }
-  if (value.type != kObjectTypeString) {
-    return value;  // boolean/number/nil/unset scalar; already an Object.
-  }
-
-  const uint32_t flags = options[opt_idx].flags;
-  const OptSchemaItem *schema = options[opt_idx].schema;
-
-  // A dict option (`schema != NULL`) parses here like any comma "key:value" map: its stored value
-  // is already the canonical ":set" string.
-  char *str = value.data.string.data != NULL ? value.data.string.data : "";
-
-  Object rv;
-  // Plain string option: no list/map structure.
-  if (!(flags & (kOptFlagComma | kOptFlagFlagList))) {
-    rv = STRING_OBJ(CSTR_TO_ARENA_STR(arena, str));
-  } else if ((flags & kOptFlagFlagList) && !(flags & kOptFlagComma)) {
-    // Single-char flag list, e.g. 'shortmess': each character is a flag.
-    size_t n = strlen(str);
-    Dict d = arena_dict(arena, n);
-    for (size_t i = 0; i < n; i++) {
-      PUT_C(d, arena_memdupz(arena, &str[i], 1), BOOLEAN_OBJ(true));
-    }
-    rv = DICT_OBJ(d);
-  } else {
-    // Comma-separated list/map/set. Upper-bound the item count for arena sizing.
-    size_t nparts = 1;
-    for (char *p = str; *p != NUL; p++) {
-      nparts += (*p == ',');
-    }
-    const bool as_map = (flags & kOptFlagColon) || (flags & kOptFlagFlagList) || schema != NULL;
-    Dict d = as_map ? arena_dict(arena, nparts) : (Dict)ARRAY_DICT_INIT;
-    Array a = as_map ? (Array)ARRAY_DICT_INIT : arena_array(arena, nparts);
-    char *item = xmalloc(strlen(str) + 1);
-    for (char *p = str; *p != NUL;) {
-      copy_option_part(&p, item, strlen(str) + 1, ",");
-      if (*item == NUL) {
-        continue;  // skip empty parts, e.g. "a,,b"
-      }
-      if (!as_map) {
-        // Note: the raw string preserves the ",," literal-comma convention (e.g. 'isfname'); the
-        // structured view splits on every comma and does not reconstruct literal commas.
-        ADD_C(a, STRING_OBJ(CSTR_TO_ARENA_STR(arena, item)));
-        continue;
-      }
-      char *colon = strchr(item, ':');
-      char *val = NULL;
-      if (colon != NULL) {
-        *colon = NUL;
-        val = colon + 1;
-      }
-      String key = CSTR_TO_ARENA_STR(arena, item);
-      Object v;
-      if (flags & kOptFlagFlagList) {
-        v = BOOLEAN_OBJ(true);  // comma flag list ('whichwrap'): each item is a flag
-      } else if (val == NULL) {
-        v = BOOLEAN_OBJ(true);  // bare flag in a typed/colon map
-      } else {
-        // A key's value stays a string, even for a num/enum key: option sub-value types are not a
-        // stable contract (Vim options are "stringly typed"), so we expose structure, not types.
-        v = STRING_OBJ(CSTR_TO_ARENA_STR(arena, val));
-      }
-      PUT_C(d, key.data, v);
-    }
-    xfree(item);
-    rv = as_map ? DICT_OBJ(d) : ARRAY_OBJ(a);
-  }
-
-  return rv;
-}
-
 /// Converts a structured option (non-scalar Object) to the internal scalar (:set-style) form.
 ///
 /// Example: 'listchars' `{ eol = "~" }` => "eol:~".
@@ -3781,7 +3692,7 @@ Object optval_from_obj(OptIndex opt_idx, Object o, set_op_T op, bool *error)
   const uint32_t flags = options[opt_idx].flags;
   const bool is_list = flags & (kOptFlagComma | kOptFlagFlagList);
   // "key:value" list, e.g. 'listchars', or a dict option, e.g. 'breakindentopt' (which accepts
-  // a Dict even without kOptFlagColon, mirroring `as_map` in optval_to_obj()).
+  // a Dict even without kOptFlagColon, mirroring the structured form returned by the API).
   const bool is_map = (flags & kOptFlagColon) || is_dict_option(opt_idx);
   const bool is_flaglist = flags & kOptFlagFlagList;  // single-char flag list, e.g. 'shortmess'.
   const bool is_comma = flags & kOptFlagComma;
@@ -4683,13 +4594,17 @@ Object get_option_value_for(OptIndex opt_idx, int opt_flags, const OptScope scop
   tabpage_T *swtab = NULL;
   void *ctx = scope == kOptScopeTab ? (void *)&swtab : (void *)&cs;
 
-  bool switched = switch_option_context(ctx, scope, from, err);
+  // PERF: for buffer scope, avoid ctx_switch() (:bcd), just swap curbuf (like getbufvar()).
+  bool switched = scope != kOptScopeBuf && switch_option_context(ctx, scope, from, err);
   if (ERROR_SET(err)) {
     return NIL;
   }
+  buf_T *const save_curbuf = curbuf;
+  curbuf = scope == kOptScopeBuf ? (buf_T *)from : curbuf;
 
   Object retv = get_option_value(opt_idx, opt_flags);
 
+  curbuf = save_curbuf;
   if (switched) {
     restore_option_context(ctx, scope);
   }
@@ -4798,7 +4713,7 @@ static void showoptions(bool all, int opt_flags)
           len = 1;                      // a toggle option fits always
         } else {
           optval_fmt(opt_idx, opt_flags);
-          len = (int)strlen(opt->fullname) + vim_strsize(NameBuff) + 1;
+          len = (int)strlen(opt->fullname) + mb_string2cells(NameBuff) + 1;
         }
         if ((len <= INC - GAP && run == 1)
             || (len > INC - GAP && run == 2)) {
@@ -5790,8 +5705,8 @@ void didset_window_options(win_T *wp, bool valid_cursor)
   set_chars_option(wp, wp->w_p_lcs, kListchars, true, NULL);
   parse_winhl_opt(NULL, wp);  // sets w_hl_needs_update also for w_p_winbl
   check_blending(wp);
-  set_winbar_win(wp, false, valid_cursor);
   check_signcolumn(NULL, wp);
+  set_winbar_win(wp, false, valid_cursor);
   wp->w_grid_alloc.blending = wp->w_p_winbl > 0;
 }
 

@@ -67,6 +67,7 @@ error('Cannot require a meta file')
 --- @field wincol integer
 --- @field line integer
 --- @field column integer
+--- @field coladd integer
 
 --- @class vim.fn.getqflist.what
 --- @field all? integer
@@ -121,6 +122,7 @@ error('Cannot require a meta file')
 --- @field leftcol integer
 --- @field loclist integer
 --- @field quickfix integer
+--- @field status_height integer
 --- @field tabnr integer
 --- @field terminal integer
 --- @field textoff integer

@@ -171,6 +171,14 @@ size_t schar_get_adv(char **buf_out, schar_T sc)
   return len;
 }
 
+/// @return Screen cells of `sc`.
+int schar_cells(schar_T sc)
+{
+  char buf[MAX_SCHAR_SIZE];
+  schar_get(buf, sc);
+  return utf_ptr2cells(buf);
+}
+
 size_t schar_len(schar_T sc)
 {
   if (schar_high(sc)) {
@@ -180,24 +188,6 @@ size_t schar_len(schar_T sc)
   } else {
     return strnlen((char *)&sc, 4);
   }
-}
-
-int schar_cells(schar_T sc)
-{
-  // hot path
-#ifdef ORDER_BIG_ENDIAN
-  if (!(sc & 0x80FFFFFF)) {
-    return 1;
-  }
-#else
-  if (sc < 0x80) {
-    return 1;
-  }
-#endif
-
-  char sc_buf[MAX_SCHAR_SIZE];
-  schar_get(sc_buf, sc);
-  return ptr2cells(sc_buf);
 }
 
 /// gets first raw UTF-8 byte of an schar
@@ -384,7 +374,7 @@ void screengrid_line_start(ScreenGrid *grid, int row, int col)
 
   assert((size_t)grid_line_maxcol <= linebuf_size);
 
-  if (full_screen && (rdb_flags & kOptRdbFlagInvalid)) {
+  if (rdb_flags & kOptRdbFlagInvalid) {
     assert(linebuf_char);
     // Current batch must not depend on previous contents of linebuf_char.
     // Set invalid values which will cause assertion failures later if they are used.
@@ -448,13 +438,14 @@ int grid_line_puts(int col, const char *text, int textlen, int attr)
   while (col < max_col && len > 0 && *ci.ptr != NUL) {
     ClusterInfo cli = utf_ClusterInfo_len(ci, &len);
     // check if this is the first byte of a multibyte
+    schar_T schar;
     int mbyte_cells = cli.cells;
-    int firstc;
-    // TODO(bfredl): reintegrating schar:s into the new world is the next step
-    schar_T schar = utfc_ptrlen2schar(ci.ptr, (int)(cli.next.ptr - ci.ptr), &firstc);
-    if (mbyte_cells > 2 || schar == 0) {
+    if (mbyte_cells > 2 || ci.chr.value < 0x20) {
+      // caller should have translated invalid bytes but barg out safely
       mbyte_cells = 1;
       schar = schar_from_char(0xFFFD);
+    } else {
+      schar = schar_from_cluster(ci, cli);
     }
 
     if (col + mbyte_cells > max_col) {
@@ -1095,19 +1086,17 @@ static void grid_draw_bordertext(VirtText vt, int col, int winbl, const int *hl_
     }
     // Skip characters from the beginning when title overflows available width.
     if (overflow > 0) {
-      int cells = (int)mb_string2cells(text);
-      // Skip entire chunk if overflow is larger than chunk width.
-      if (overflow >= cells) {
-        overflow -= cells;
-        continue;
+      StrCharInfo ci = utf_ptr2StrCharInfo(text);
+      while (*ci.ptr != NUL && overflow > 0) {
+        ClusterInfo cli = utf_ClusterInfo(ci);
+        overflow -= cli.cells;
+        ci = cli.next;
       }
-      // Skip partial characters within the chunk.
-      char *p = text;
-      while (*p && overflow > 0) {
-        overflow -= utf_ptr2cells(p);
-        p += utfc_ptr2len(p);
+
+      text = (char *)ci.ptr;
+      if (*text == NUL) {
+        continue;  // skipped the entire chunk
       }
-      text = p;
     }
     if (attr == -1) {  // No highlight specified.
       attr = default_attr;
@@ -1243,4 +1232,35 @@ schar_T schar_from_char(int c)
   }
   utf_char2bytes(c, (char *)&sc);
   return sc;
+}
+
+schar_T schar_from_cluster_impl(const char *buf, size_t len, bool first_compose)
+{
+  // A final NUL must fit in MAX_SCHAR_SIZE. An extra space if this would compose
+  // with the previous cell
+  size_t maxlen = MAX_SCHAR_SIZE - 1 - (first_compose ? 1 : 0);
+  if (len > maxlen) {
+    len = maxlen;
+    while ((buf[len] & 0xC0) != 0xC0) {  // find start byte
+      len--;
+    }
+  }
+
+  if (first_compose) {
+    char cbuf[MAX_SCHAR_SIZE];
+    cbuf[0] = ' ';
+    memcpy(cbuf + 1, buf, len);
+    return schar_from_buf(cbuf, len + 1);
+  } else {
+    return schar_from_buf(buf, len);
+  }
+}
+
+schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
+{
+  StrCharInfo ci = utf_ptr2StrCharInfo(buf);
+  ClusterInfo cli = utf_ClusterInfo(ci);
+  *firstc = ci.chr.value;
+  *cells = cli.cells;
+  return ci.chr.value >= 0 ? schar_from_cluster(ci, cli) : 0;
 }

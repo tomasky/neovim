@@ -44,6 +44,7 @@ describe('fileio', function()
     os.remove('Xtest_startup_file2~')
     os.remove('Xtest_тест.md')
     os.remove('Xtest-u8-int-max')
+    os.remove('Xtest-long-line')
     os.remove('Xtest-overwrite-forced')
     rmdir('Xtest_startup_swapdir')
     rmdir('Xtest_backupdir')
@@ -224,9 +225,8 @@ describe('fileio', function()
 
     local initial_content = 'foo'
     local backup_dir = 'Xtest_backupdir'
-    local sep = n.get_pathsep()
     local link_file_name = 'Xtest_startup_file2'
-    local backup_file_name = backup_dir .. sep .. link_file_name .. '~'
+    local backup_file_name = vim.fs.joinpath(backup_dir, link_file_name .. '~')
 
     write_file('Xtest_startup_file1', initial_content, false)
     uv.fs_symlink('Xtest_startup_file1', link_file_name)
@@ -258,6 +258,18 @@ describe('fileio', function()
     table.insert(text, '')
     eq(text, fn.readfile(fname, 'b'))
   end)
+
+  it('reads a line longer than one read() chunk', function()
+    clear()
+    local long = ('0123456789'):rep(300000)
+    write_file('Xtest-long-line', 'first\r\n' .. long .. '\r\nlast\r\n')
+    command('edit Xtest-long-line')
+    eq({ 'first', long, 'last' }, api.nvim_buf_get_lines(0, 0, -1, true))
+    eq('dos', api.nvim_get_option_value('fileformat', {}))
+    command('edit! ++enc=latin1 Xtest-long-line')
+    eq({ 'first', long, 'last' }, api.nvim_buf_get_lines(0, 0, -1, true))
+  end)
+
   it("read invalid u8 over INT_MAX doesn't segfault", function()
     clear()
     command('call writefile(0zFFFFFFFF, "Xtest-u8-int-max")')
